@@ -23,6 +23,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
+import com.bank.bankapplication.dto.Request.DepositRequest;
+import com.bank.bankapplication.dto.Response.TransactionResponse;
+import com.bank.bankapplication.entity.Transaction;
+import com.bank.bankapplication.exception.AccountInactiveException;
+import com.bank.bankapplication.exception.AccountNotFoundException;
+import com.bank.bankapplication.exception.InvalidAmountException;
+import com.bank.bankapplication.exception.UnauthorizedAccountAccessException;
+import com.bank.bankapplication.kafka.TransactionEventProducer;
+import com.bank.bankapplication.repository.TransactionRepository;
+
 @ExtendWith(MockitoExtension.class)
 class BankAccountServiceImplTest {
 
@@ -31,6 +41,12 @@ class BankAccountServiceImplTest {
 
     @Mock
     private UserRepository userRepository;
+
+    @Mock
+    private TransactionRepository transactionRepository;
+
+    @Mock
+    private TransactionEventProducer transactionEventProducer;
 
     @InjectMocks
     private BankAccountServiceImpl bankAccountService;
@@ -176,5 +192,146 @@ class BankAccountServiceImplTest {
         // Verify existsByAccountNumber was called at least 2 times due to collision
         verify(bankAccountRepository, times(2)).existsByAccountNumber(anyString());
         verify(bankAccountRepository, times(1)).save(any(BankAccount.class));
+    }
+
+    @Test
+    @DisplayName("Should successfully deposit money, update balance, record transaction, and publish Kafka event")
+    void testDeposit_Success() {
+        Long accountId = 100L;
+        DepositRequest depositRequest = DepositRequest.builder()
+                .amount(new BigDecimal("2500.00"))
+                .description("Bonus deposit")
+                .build();
+
+        Transaction savedTxn = Transaction.builder()
+                .id(1L)
+                .transactionReference("TXN999999999")
+                .account(savedBankAccount)
+                .transactionType("DEPOSIT")
+                .amount(new BigDecimal("2500.00"))
+                .balanceAfterTransaction(new BigDecimal("7500.00"))
+                .description("Bonus deposit")
+                .status("SUCCESS")
+                .createdAt(LocalDateTime.now())
+                .build();
+
+        when(userRepository.findByEmail("vaishu@example.com")).thenReturn(Optional.of(user));
+        when(bankAccountRepository.findById(accountId)).thenReturn(Optional.of(savedBankAccount));
+        when(bankAccountRepository.save(any(BankAccount.class))).thenReturn(savedBankAccount);
+        when(transactionRepository.save(any(Transaction.class))).thenReturn(savedTxn);
+
+        TransactionResponse response = bankAccountService.deposit(accountId, depositRequest, "vaishu@example.com");
+
+        assertNotNull(response);
+        assertEquals("Deposit completed successfully", response.getMessage());
+        assertEquals("TXN999999999", response.getTransactionReference());
+        assertEquals(accountId, response.getAccountId());
+        assertEquals("DEPOSIT", response.getTransactionType());
+        assertEquals(new BigDecimal("2500.00"), response.getAmount());
+        assertEquals(new BigDecimal("7500.00"), response.getCurrentBalance());
+        assertEquals("SUCCESS", response.getStatus());
+
+        verify(userRepository, times(1)).findByEmail("vaishu@example.com");
+        verify(bankAccountRepository, times(1)).findById(accountId);
+        verify(bankAccountRepository, times(1)).save(savedBankAccount);
+        verify(transactionRepository, times(1)).save(any(Transaction.class));
+        verify(transactionEventProducer, times(1)).publishTransactionEvent(any());
+    }
+
+    @Test
+    @DisplayName("Should reject deposit when deposit amount is zero or negative")
+    void testDeposit_InvalidAmount_ThrowsException() {
+        DepositRequest zeroRequest = DepositRequest.builder()
+                .amount(BigDecimal.ZERO)
+                .build();
+
+        InvalidAmountException exception = assertThrows(
+                InvalidAmountException.class,
+                () -> bankAccountService.deposit(100L, zeroRequest, "vaishu@example.com")
+        );
+
+        assertEquals("Deposit amount must be greater than zero", exception.getMessage());
+        verify(bankAccountRepository, never()).save(any());
+        verify(transactionRepository, never()).save(any());
+        verify(transactionEventProducer, never()).publishTransactionEvent(any());
+    }
+
+    @Test
+    @DisplayName("Should reject deposit when account is not found")
+    void testDeposit_AccountNotFound_ThrowsException() {
+        DepositRequest depositRequest = DepositRequest.builder()
+                .amount(new BigDecimal("100.00"))
+                .build();
+
+        when(userRepository.findByEmail("vaishu@example.com")).thenReturn(Optional.of(user));
+        when(bankAccountRepository.findById(999L)).thenReturn(Optional.empty());
+
+        AccountNotFoundException exception = assertThrows(
+                AccountNotFoundException.class,
+                () -> bankAccountService.deposit(999L, depositRequest, "vaishu@example.com")
+        );
+
+        assertEquals("Account not found with ID: 999", exception.getMessage());
+        verify(bankAccountRepository, never()).save(any());
+        verify(transactionRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Should reject deposit when customer attempts to deposit into another customer's account")
+    void testDeposit_UnauthorizedAccess_ThrowsException() {
+        UserRegistration otherUser = UserRegistration.builder()
+                .id(2L)
+                .email("other@example.com")
+                .build();
+
+        BankAccount otherBankAccount = BankAccount.builder()
+                .id(200L)
+                .user(otherUser)
+                .balance(new BigDecimal("1000.00"))
+                .status("ACTIVE")
+                .build();
+
+        DepositRequest depositRequest = DepositRequest.builder()
+                .amount(new BigDecimal("500.00"))
+                .build();
+
+        when(userRepository.findByEmail("vaishu@example.com")).thenReturn(Optional.of(user));
+        when(bankAccountRepository.findById(200L)).thenReturn(Optional.of(otherBankAccount));
+
+        UnauthorizedAccountAccessException exception = assertThrows(
+                UnauthorizedAccountAccessException.class,
+                () -> bankAccountService.deposit(200L, depositRequest, "vaishu@example.com")
+        );
+
+        assertEquals("Unauthorized: You can deposit money only into your own account", exception.getMessage());
+        verify(bankAccountRepository, never()).save(any());
+        verify(transactionRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Should reject deposit when account is not ACTIVE")
+    void testDeposit_InactiveAccount_ThrowsException() {
+        BankAccount suspendedAccount = BankAccount.builder()
+                .id(100L)
+                .user(user)
+                .balance(new BigDecimal("1000.00"))
+                .status("SUSPENDED")
+                .build();
+
+        DepositRequest depositRequest = DepositRequest.builder()
+                .amount(new BigDecimal("500.00"))
+                .build();
+
+        when(userRepository.findByEmail("vaishu@example.com")).thenReturn(Optional.of(user));
+        when(bankAccountRepository.findById(100L)).thenReturn(Optional.of(suspendedAccount));
+
+        AccountInactiveException exception = assertThrows(
+                AccountInactiveException.class,
+                () -> bankAccountService.deposit(100L, depositRequest, "vaishu@example.com")
+        );
+
+        assertEquals("Account is not active. Deposit rejected", exception.getMessage());
+        verify(bankAccountRepository, never()).save(any());
+        verify(transactionRepository, never()).save(any());
     }
 }

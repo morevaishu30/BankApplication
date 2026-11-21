@@ -61,4 +61,44 @@ class BankAccountControllerTest {
         verify(authentication, times(1)).getName();
         verify(bankAccountService, times(1)).createAccount(request, "testuser@example.com");
     }
+
+    @Test
+    @DisplayName("Should return 200 OK on successful deposit")
+    void testDeposit_Success() {
+        Long accountId = 1L;
+        com.bank.bankapplication.dto.Request.DepositRequest depositRequest =
+                com.bank.bankapplication.dto.Request.DepositRequest.builder()
+                        .amount(new BigDecimal("1500.00"))
+                        .description("Salary deposit")
+                        .build();
+
+        com.bank.bankapplication.dto.Response.TransactionResponse transactionResponse =
+                com.bank.bankapplication.dto.Response.TransactionResponse.builder()
+                        .message("Deposit completed successfully")
+                        .transactionId(10L)
+                        .transactionReference("TXN123456789")
+                        .accountId(accountId)
+                        .accountNumber("100012345678")
+                        .transactionType("DEPOSIT")
+                        .amount(new BigDecimal("1500.00"))
+                        .currentBalance(new BigDecimal("6500.00"))
+                        .status("SUCCESS")
+                        .timestamp(LocalDateTime.now())
+                        .build();
+
+        when(authentication.getName()).thenReturn("testuser@example.com");
+        when(bankAccountService.deposit(accountId, depositRequest, "testuser@example.com"))
+                .thenReturn(transactionResponse);
+
+        ResponseEntity<com.bank.bankapplication.dto.Response.TransactionResponse> response =
+                bankAccountController.deposit(accountId, depositRequest, authentication);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertEquals("Deposit completed successfully", response.getBody().getMessage());
+        assertEquals(new BigDecimal("6500.00"), response.getBody().getCurrentBalance());
+        assertEquals("TXN123456789", response.getBody().getTransactionReference());
+        verify(authentication, times(1)).getName();
+        verify(bankAccountService, times(1)).deposit(accountId, depositRequest, "testuser@example.com");
+    }
 }

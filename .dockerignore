@@ -1,0 +1,8 @@
+target/
+.idea/
+*.iml
+*.ipr
+*.iws
+.git/
+.gitignore
+bankapplication/target/

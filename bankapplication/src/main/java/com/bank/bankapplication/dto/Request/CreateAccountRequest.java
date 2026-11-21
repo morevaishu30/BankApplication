@@ -1,14 +1,12 @@
 package com.bank.bankapplication.dto.Request;
 
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
-import lombok.Data;
-
 import java.math.BigDecimal;
-@Data
+
 public class CreateAccountRequest {
+
     @NotBlank(message = "Account type is required")
     private String accountType;
 
@@ -22,5 +20,16 @@ public class CreateAccountRequest {
     )
     private BigDecimal initialDeposit;
 
+    public CreateAccountRequest() {
+    }
 
+    public CreateAccountRequest(String accountType, BigDecimal initialDeposit) {
+        this.accountType = accountType;
+        this.initialDeposit = initialDeposit;
+    }
+
+    public String getAccountType() { return accountType; }
+    public void setAccountType(String accountType) { this.accountType = accountType; }
+    public BigDecimal getInitialDeposit() { return initialDeposit; }
+    public void setInitialDeposit(BigDecimal initialDeposit) { this.initialDeposit = initialDeposit; }
 }
